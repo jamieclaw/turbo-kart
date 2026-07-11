@@ -211,6 +211,10 @@ const pmrem = new THREE.PMREMGenerator(renderer);
 
 const camera = new THREE.PerspectiveCamera(62, window.innerWidth/window.innerHeight, 0.5, 1200);
 camera.position.set(0, 6, -12);
+// Second camera for split-screen 2P (aspect set to half-height at render time)
+const camera2 = new THREE.PerspectiveCamera(62, window.innerWidth/(window.innerHeight/2), 0.5, 1200);
+camera2.position.set(0, 6, -12);
+let player2 = null;   // set at spawn when twoPlayer
 
 // ============================================================= SKY DOME (recipe 3)
 {
@@ -242,10 +246,12 @@ const trackMeshes = buildTrackMesh();
 placeScenery();
 
 // ============================================================= KARTS
+const twoPlayer = new URLSearchParams(location.search).get('2p')==='1' && !isTouch();
 const players = [];
 const kartColors = [0xff3b30, 0x34c759, 0x0a84ff, 0xffd60a, 0xbf5af2, 0xff9f0a];
 for (let i=0;i<=NUM_AI;i++){
   const isPlayer = (i===0);
+  const isP2 = (i===1 && twoPlayer);       // first AI slot becomes human P2 in split-screen
   const kart = makeKart(kartColors[i%kartColors.length]);
   scene.add(kart.group);
   const startT = 0.0 - i*0.006;           // stagger down the straight
@@ -254,7 +260,7 @@ for (let i=0;i<=NUM_AI;i++){
   // roadHalf=9; keep well inside walls. Player (i=0) unused.
   const aiLine = isPlayer ? 0 : ((i % 2 === 0 ? 1 : -1) * (1.5 + (i * 0.9))) ;
   players.push({
-    id:i, isPlayer, ...kart, aiLine: Math.max(-6, Math.min(6, aiLine)),
+    id:i, isPlayer, isPlayer2:isP2, ...kart, aiLine: Math.max(-6, Math.min(6, aiLine)),
     trackT: (startT%1+1)%1, lateral: off,
     speed:0, heading:0, angVel:0, drift:0, driftDir:0, driftCharge:0,
     lap:0, finished:false, finishTime:0, place:0,
@@ -264,11 +270,13 @@ for (let i=0;i<=NUM_AI;i++){
   });
 }
 const me = players[0];
+player2 = players.find(p=>p.isPlayer2) || null;
 // orient each kart to track tangent at spawn
 players.forEach(p=>{ const {pos,tangent}=trackPointAt(p.trackT); p.heading=Math.atan2(tangent.x,tangent.z); syncKart(p); });
 
 // ============================================================= INPUT
 const input = { steer:0, gas:0, brake:0, drift:false, useItem:false, keyLeft:false, keyRight:false, keyGas:false, keyBrake:false };
+const input2 = { steer:0, gas:0, brake:0, drift:false, useItem:false, keyLeft:false, keyRight:false, keyGas:false, keyBrake:false };
 setupKeyboard(); setupTouch();
 
 // ============================================================= GAME STATE
@@ -278,7 +286,6 @@ let camMode = 0;                 // 0 chase, 1 far, 2 hood
 const clock = new THREE.Clock();
 
 // ---------- Start-screen selectors: track picker + player mode ----------
-let twoPlayer = new URLSearchParams(location.search).get('2p')==='1';
 (function buildSelectors(){
   const chip = (label, active)=>{ const b=document.createElement('button');
     b.textContent=label; b.style.cssText='pointer-events:auto;cursor:pointer;border-radius:12px;padding:9px 16px;font-size:14px;font-weight:700;border:2px solid '+(active?'#ffb020':'rgba(255,255,255,.25)')+';background:'+(active?'rgba(255,176,32,.22)':'rgba(255,255,255,.06)')+';color:#fff;';
@@ -335,10 +342,10 @@ if (!isMobile){ const smaa = new SMAAPass(window.innerWidth, window.innerHeight)
 // ============================================================= MAIN LOOP
 renderer.setAnimationLoop(()=>{
   const dt = Math.min(clock.getDelta(), 0.05);
-  if (state==='racing'){ raceClock += dt; stepPlayer(me, dt); }
+  if (state==='racing'){ raceClock += dt; stepPlayer(me, dt, input); if(twoPlayer && player2) stepPlayer(player2, dt, input2); }
   if (state==='racing' || state==='countdown'){
     tickBananaArm(dt);
-    for (const p of players){ if(!p.isPlayer) stepAI(p, dt, state==='racing'); }
+    for (const p of players){ if(!p.isPlayer && !p.isPlayer2) stepAI(p, dt, state==='racing'); }
     computePositions();
     updateHUD();
   }
@@ -347,25 +354,44 @@ renderer.setAnimationLoop(()=>{
   sun.position.set(me.group.position.x+60, 130, me.group.position.z+40);
   sun.target.position.copy(me.group.position); sun.target.updateMatrixWorld();
   animateScenery(raceClock);
-  fx.render();
+  if (twoPlayer && player2){
+    // Split-screen: two stacked viewports rendered directly (post-processing bypassed for fps).
+    const W = renderer.domElement.width / renderer.getPixelRatio();
+    const H = renderer.domElement.height / renderer.getPixelRatio();
+    const half = H/2;
+    renderer.setScissorTest(true);
+    // top = P1
+    renderer.setViewport(0, half, W, half); renderer.setScissor(0, half, W, half);
+    camera.aspect = W/half; camera.updateProjectionMatrix();
+    renderer.render(scene, camera);
+    // bottom = P2
+    renderer.setViewport(0, 0, W, half); renderer.setScissor(0, 0, W, half);
+    camera2.aspect = W/half; camera2.updateProjectionMatrix();
+    renderer.render(scene, camera2);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0,0,W,H);
+  } else {
+    fx.render();
+  }
 });
 
 // ============================================================= PLAYER PHYSICS
-function stepPlayer(p, dt){
+function stepPlayer(p, dt, inp){
+  inp = inp || input;
   if (p.finished){ coast(p,dt); return; }
   tickItemEffects(p, dt);
   if (p.spinTimer>0){ // spun out — no control, just decay
     detectLap(p); syncKartVisual(p,0,false,dt); return;
   }
   let steer=0, gas=0, brake=0;
-  if (input.keyLeft||input.steer<0) steer-=1;
-  if (input.keyRight||input.steer>0) steer+=1;
-  if (input.steer) steer=input.steer;                    // touch analogue overrides
-  gas = (input.keyGas||input.gas) ? 1 : 0;
-  brake = (input.keyBrake||input.brake) ? 1 : 0;
-  const drift = input.drift;
+  if (inp.keyLeft||inp.steer<0) steer-=1;
+  if (inp.keyRight||inp.steer>0) steer+=1;
+  if (inp.steer) steer=inp.steer;                    // touch analogue overrides
+  gas = (inp.keyGas||inp.gas) ? 1 : 0;
+  brake = (inp.keyBrake||inp.brake) ? 1 : 0;
+  const drift = inp.drift;
   driveKart(p, dt, steer, gas, brake, drift);
-  if (input.useItem){ useItem(p); input.useItem=false; }
+  if (inp.useItem){ useItem(p); inp.useItem=false; }
 }
 
 function driveKart(p, dt, steer, gas, brake, drift){
@@ -587,8 +613,7 @@ function updateHUD(){
 function updateItemBox(){ const b=document.getElementById('itemBox'); if(me.item){ b.textContent=(ITEM_TYPES[me.item]||{emoji:'🚀'}).emoji; b.classList.add('armed'); } else { b.textContent='–'; b.classList.remove('armed'); } }
 
 // ============================================================= CAMERA
-function updateCamera(dt){
-  const p=me;
+function updateCameraFor(cam, p, dt){
   let back, up, fov;
   if (camMode===0){ back=11; up=5.2; fov=62; }
   else if (camMode===1){ back=17; up=8; fov=58; }
@@ -596,11 +621,15 @@ function updateCamera(dt){
   const behind = new THREE.Vector3(-Math.sin(p.heading), 0, -Math.cos(p.heading)).multiplyScalar(back);
   const want = p.group.position.clone().add(behind); want.y = up;
   const speedZoom = Math.min(Math.abs(p.speed)/46,1);
-  camera.position.lerp(want, 1-Math.pow(0.0016, dt));
+  cam.position.lerp(want, 1-Math.pow(0.0016, dt));
   const lookAt = p.group.position.clone().add(new THREE.Vector3(Math.sin(p.heading),0.6,Math.cos(p.heading)).multiplyScalar(6));
-  camera.lookAt(lookAt);
+  cam.lookAt(lookAt);
   const tf = fov + speedZoom*4;
-  camera.fov += (tf-camera.fov)*Math.min(1,dt*4); camera.updateProjectionMatrix();
+  cam.fov += (tf-cam.fov)*Math.min(1,dt*4); cam.updateProjectionMatrix();
+}
+function updateCamera(dt){
+  updateCameraFor(camera, me, dt);
+  if (twoPlayer && player2){ updateCameraFor(camera2, player2, dt); }
 }
 
 // ============================================================= KART MODEL
@@ -798,9 +827,16 @@ function setupKeyboard(){
       case 'ArrowDown': case 'KeyS': input.keyBrake=true; break;
       case 'ArrowLeft': case 'KeyA': input.keyLeft=true; break;
       case 'ArrowRight': case 'KeyD': input.keyRight=true; break;
-      case 'ShiftLeft': case 'ShiftRight': case 'Space': input.drift=true; break;
+      case 'ShiftLeft': case 'Space': input.drift=true; break;
       case 'KeyE': input.useItem=true; break;
       case 'KeyC': camMode=(camMode+1)%3; break;
+      // ---- Player 2 (split-screen) ----
+      case 'KeyI': input2.keyGas=true; break;
+      case 'KeyK': input2.keyBrake=true; break;
+      case 'KeyJ': input2.keyLeft=true; break;
+      case 'KeyL': input2.keyRight=true; break;
+      case 'ShiftRight': if(twoPlayer){ input2.drift=true; } else { input.drift=true; } break;
+      case 'KeyO': input2.useItem=true; break;
     }
     if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
   };
@@ -809,7 +845,12 @@ function setupKeyboard(){
       case 'ArrowDown': case 'KeyS': input.keyBrake=false; break;
       case 'ArrowLeft': case 'KeyA': input.keyLeft=false; break;
       case 'ArrowRight': case 'KeyD': input.keyRight=false; break;
-      case 'ShiftLeft': case 'ShiftRight': case 'Space': input.drift=false; break;
+      case 'ShiftLeft': case 'Space': input.drift=false; break;
+      case 'KeyI': input2.keyGas=false; break;
+      case 'KeyK': input2.keyBrake=false; break;
+      case 'KeyJ': input2.keyLeft=false; break;
+      case 'KeyL': input2.keyRight=false; break;
+      case 'ShiftRight': input2.drift=false; input.drift=false; break;
   }};
   window.addEventListener('keydown',dn); window.addEventListener('keyup',up);
 }
@@ -838,7 +879,8 @@ function fmtTime(t){ const m=Math.floor(t/60); const s=(t%60); return `${m}:${s.
 window.addEventListener('resize', ()=>{ const w=window.innerWidth,h=window.innerHeight; camera.aspect=w/h; camera.updateProjectionMatrix(); renderer.setSize(w,h); fx.setSize(w,h); if(ssaoPass) ssaoPass.setSize(w,h); bloom.setSize(w,h); });
 
 // ============================================================= EXPOSE FOR QA (skill requirement)
-window.__game = { THREE, scene, camera, renderer, players, me, TRACK, trackPointAt, projectToTrack,
+window.__game = { THREE, scene, camera, camera2, renderer, players, me,
+  twoPlayer, get player2(){return player2;}, input, input2, TRACK, trackPointAt, projectToTrack,
   ITEM_POOL, ITEM_TYPES, bananas, spinOut, useItem, giveItem:(p,k)=>{p.item=k; if(p.isPlayer)updateItemBox();},
   getState:()=>state, setState:(s)=>state=s, forcePos:(t,lat)=>{ me.trackT=t; const {pos}=trackPointAt(t,lat||0); me.group.position.copy(pos); me.group.position.y=0; } };
 
