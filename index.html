@@ -86,10 +86,12 @@
 <div id="startScreen" class="overlay">
   <div class="title">TURBO KART</div>
   <div class="subtitle">Realistic-shaded 3D kart racing. Drift the corners, grab boosts, take the checkered flag.</div>
+  <div id="trackSelect" style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-bottom:8px"></div>
+  <div id="modeSelect" style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin:4px 0 20px"></div>
   <button class="btn" id="startBtn">RACE</button>
   <div class="hint">
-    <b>Keyboard</b> &nbsp;<kbd>W</kbd>/<kbd>↑</kbd> gas &nbsp; <kbd>S</kbd>/<kbd>↓</kbd> brake &nbsp; <kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> steer<br>
-    <kbd>Shift</kbd>/<kbd>Space</kbd> drift &nbsp; <kbd>E</kbd> use item &nbsp; <kbd>C</kbd> camera<br>
+    <b>P1 Keyboard</b> &nbsp;<kbd>W</kbd>/<kbd>↑</kbd> gas &nbsp; <kbd>S</kbd>/<kbd>↓</kbd> brake &nbsp; <kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> steer &nbsp; <kbd>Shift</kbd> drift &nbsp; <kbd>E</kbd> item &nbsp; <kbd>C</kbd> cam<br>
+    <b>P2 Keyboard</b> (split-screen) &nbsp;<kbd>I</kbd> gas &nbsp; <kbd>K</kbd> brake &nbsp; <kbd>J</kbd><kbd>L</kbd> steer &nbsp; <kbd>Shift(R)</kbd> drift &nbsp; <kbd>O</kbd> item<br>
     <b>Mobile</b> — on-screen buttons appear automatically
   </div>
 </div>
@@ -137,6 +139,38 @@ try {
 const LAPS = 3;
 const NUM_AI = 5;
 const spinners = [];
+// Track registry (defined before TRACK is built to avoid const TDZ).
+const TRACK_LIBRARY = [
+  {
+    name: 'Sunset Circuit', theme:{ fog:0xbcd6ea, grass:0x4a7a3a, leaf:0x2f7d32, sky:'#8fb7dd' },
+    roadHalf: 9,
+    pts: [[0,0,80],[60,0,70],[95,0,20],[80,0,-45],[30,0,-80],[-35,0,-70],[-80,0,-25],[-95,0,35],[-55,0,80],[-10,0,95]],
+    itemPads: [{t:0.18},{t:0.42},{t:0.68},{t:0.88}],
+  },
+  {
+    name: 'Canyon Sprint', theme:{ fog:0xe8c9a0, grass:0x9c7b4a, leaf:0x6b8f3a, sky:'#d9b487' },
+    roadHalf: 8,
+    pts: [[0,0,90],[70,0,60],[110,0,-10],[70,0,-60],[110,0,-110],[20,0,-130],[-60,0,-95],[-100,0,-20],[-70,0,55],[-30,0,100]],
+    itemPads: [{t:0.12},{t:0.34},{t:0.55},{t:0.78},{t:0.93}],
+  },
+  {
+    name: 'Neon Loop', theme:{ fog:0x2a1a4a, grass:0x241a3a, leaf:0x7a3aa0, sky:'#3a2a6a' },
+    roadHalf: 10,
+    pts: [[0,0,70],[50,0,80],[90,0,40],[70,0,-20],[95,0,-70],[35,0,-95],[-30,0,-85],[-85,0,-45],[-95,0,25],[-45,0,70]],
+    itemPads: [{t:0.2},{t:0.45},{t:0.7},{t:0.9}],
+  },
+];
+function currentTrackIndex(){
+  const p = new URLSearchParams(location.search).get('track');
+  const i = p!=null ? parseInt(p,10) : 0;
+  return (isNaN(i) || i<0 || i>=TRACK_LIBRARY.length) ? 0 : i;
+}
+function buildTrackSpec(){
+  const def = TRACK_LIBRARY[currentTrackIndex()];
+  const pts = def.pts.map(([x,y,z])=>new THREE.Vector3(x,y,z));
+  const curve = new THREE.CatmullRomCurve3(pts, true, 'catmullrom', 0.5);
+  return { curve, roadHalf:def.roadHalf, itemPads:def.itemPads, length:curve.getLength(), theme:def.theme, name:def.name };
+}
 const TRACK = buildTrackSpec();
 
 // ============================================================= RENDERER / SCENE
@@ -152,7 +186,7 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 app.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xbcd6ea, 120, 460);
+scene.fog = new THREE.Fog(TRACK.theme.fog, 120, 460);
 
 // PBR environment map — build an outdoor sky/ground gradient scene for realistic reflections
 const pmrem = new THREE.PMREMGenerator(renderer);
@@ -242,6 +276,28 @@ let state = 'menu';              // menu | countdown | racing | finished
 let raceClock = 0;
 let camMode = 0;                 // 0 chase, 1 far, 2 hood
 const clock = new THREE.Clock();
+
+// ---------- Start-screen selectors: track picker + player mode ----------
+let twoPlayer = new URLSearchParams(location.search).get('2p')==='1';
+(function buildSelectors(){
+  const chip = (label, active)=>{ const b=document.createElement('button');
+    b.textContent=label; b.style.cssText='pointer-events:auto;cursor:pointer;border-radius:12px;padding:9px 16px;font-size:14px;font-weight:700;border:2px solid '+(active?'#ffb020':'rgba(255,255,255,.25)')+';background:'+(active?'rgba(255,176,32,.22)':'rgba(255,255,255,.06)')+';color:#fff;';
+    return b; };
+  const cur = currentTrackIndex();
+  const ts = document.getElementById('trackSelect');
+  TRACK_LIBRARY.forEach((t,i)=>{ const b=chip('🏁 '+t.name, i===cur);
+    b.onclick=()=>{ const u=new URL(location.href); u.searchParams.set('track',i); location.href=u.toString(); };
+    ts.appendChild(b); });
+  const ms = document.getElementById('modeSelect');
+  const isDesktop = !isTouch();
+  const b1=chip('👤 1 Player', !twoPlayer);
+  b1.onclick=()=>{ const u=new URL(location.href); u.searchParams.delete('2p'); location.href=u.toString(); };
+  ms.appendChild(b1);
+  if (isDesktop){ const b2=chip('👥 2P Split-Screen', twoPlayer);
+    b2.onclick=()=>{ const u=new URL(location.href); u.searchParams.set('2p','1'); location.href=u.toString(); };
+    ms.appendChild(b2);
+  }
+})();
 
 document.getElementById('startBtn').onclick = startRace;
 document.getElementById('againBtn').onclick = ()=>{ location.reload(); };
@@ -602,17 +658,6 @@ function syncKartVisual(p, steer, drift, dt){
 }
 
 // ============================================================= TRACK DEFINITION
-function buildTrackSpec(){
-  // closed loop control points (a flowing circuit), Catmull-Rom
-  const pts = [
-    [0,0,80],[60,0,70],[95,0,20],[80,0,-45],[30,0,-80],[-35,0,-70],
-    [-80,0,-25],[-95,0,35],[-55,0,80],[-10,0,95]
-  ].map(([x,y,z])=>new THREE.Vector3(x,y,z));
-  const curve = new THREE.CatmullRomCurve3(pts, true, 'catmullrom', 0.5);
-  const roadHalf = 9;
-  const itemPads = [ {t:0.18},{t:0.42},{t:0.68},{t:0.88} ];
-  return { curve, roadHalf, itemPads, length: curve.getLength() };
-}
 function trackPointAt(t, lateral=0){
   t=((t%1)+1)%1;
   const pos = TRACK.curve.getPointAt(t);
@@ -709,7 +754,8 @@ function bumpTex(size, spread){
 
 // ============================================================= GROUND
 function buildGround(){
-  const grassMap=noiseTex(256,'#4a7a3a',26,{speckle:400,speckleColor:'rgba(40,80,30,0.4)',speckleSize:2,repeat:60});
+  const grassHex = '#'+TRACK.theme.grass.toString(16).padStart(6,'0');
+  const grassMap=noiseTex(256,grassHex,26,{speckle:400,speckleColor:'rgba(40,80,30,0.4)',speckleSize:2,repeat:60});
   const grassBump=bumpTex(256,60); grassBump.repeat.set(60,60);
   const g=new THREE.Mesh(new THREE.CircleGeometry(650,64), new THREE.MeshStandardMaterial({map:grassMap,bumpMap:grassBump,bumpScale:0.4,roughness:1.0,metalness:0}));
   g.rotation.x=-Math.PI/2; g.position.y=-0.05; g.receiveShadow=true; scene.add(g);
@@ -719,7 +765,7 @@ function buildGround(){
 function placeScenery(){
   // trees around the track exterior
   const treeTrunk=new THREE.MeshStandardMaterial({color:0x5b3a21,roughness:0.9});
-  const treeLeaf=new THREE.MeshStandardMaterial({color:0x2f7d32,roughness:0.85});
+  const treeLeaf=new THREE.MeshStandardMaterial({color:TRACK.theme.leaf,roughness:0.85});
   for (let i=0;i<70;i++){
     const t=Math.random(); const {pos,side}=trackPointAt(t);
     const s=(Math.random()<0.5?-1:1)*(TRACK.roadHalf+8+Math.random()*40);
